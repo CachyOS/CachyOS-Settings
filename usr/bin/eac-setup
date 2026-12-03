@@ -54,13 +54,56 @@ confirm() {
 }
 
 # The firmware entry of the CachyOS-signed systemd-boot (Limine, rEFInd, GRUB).
-# It has to point to the copy on this EFI system partition.
+# It has to point to the copy on this EFI system partition. efibootmgr marks
+# active entries with "*" and inactive ones with a space. Older versions of
+# eac-setup did not see an inactive entry and created another one, so an
+# active entry is preferred.
 eac_bootnum() {
-    local partuuid
+    local partuuid entries num
 
     partuuid=$(lsblk -no PARTUUID "$(findmnt -no SOURCE "$ESP")")
-    efibootmgr | grep -iF "$partuuid" | grep -iF '\EFI\cachyos-eac\systemd-bootx64.efi' \
-        | sed -n "s/^Boot\([0-9A-F]\{4\}\)\*\? $EAC_LABEL\t.*/\1/p" | head -n1 || true
+    entries=$(efibootmgr | grep -iF "$partuuid" | grep -iF '\EFI\cachyos-eac\systemd-bootx64.efi' || true)
+    num=$(sed -n "s/^Boot\([0-9A-F]\{4\}\)\* $EAC_LABEL\t.*/\1/;T;p;q" <<< "$entries")
+    if [ -z "$num" ]; then
+        num=$(sed -n "s/^Boot\([0-9A-F]\{4\}\)  $EAC_LABEL\t.*/\1/;T;p;q" <<< "$entries")
+    fi
+    echo "$num"
+}
+
+# The firmware of some boards, for example from ASUS, ignores BootNext for an
+# entry that is inactive or not in BootOrder. The EAC entry is activated and
+# goes to the end of BootOrder, behind the entry that started this system, so
+# that one stays the default. Some firmware locks these variables while
+# BootNext still works, so a failed change is only a warning.
+enable_eac_entry() {
+    local entries order current num=$1
+
+    entries=$(efibootmgr)
+    if ! grep -q "^Boot$num\*" <<< "$entries"; then
+        if ! efibootmgr --quiet --bootnum "$num" --active; then
+            msg "Warning: Boot$num $EAC_LABEL is inactive and could not be activated."
+        fi
+    fi
+
+    order=$(sed -n 's/^BootOrder: //p' <<< "$entries")
+    current=$(sed -n 's/^BootCurrent: //p' <<< "$entries")
+    if [[ ",$order," == *",$num,"* ]] || [ "$current" = "$num" ]; then
+        return 0
+    fi
+    # Started through the fallback boot loader or a one-time boot menu: the
+    # EAC entry could come before anything that boots and become the default
+    if [ -z "$order" ] || [ -z "$current" ] || [[ ",$order," != *",$current,"* ]]; then
+        msg "Warning: Boot$current, which started this system, is not in BootOrder, so Boot$num $EAC_LABEL"
+        msg "is not added to it either. On some boards, for example from ASUS, BootNext only works"
+        msg "for entries in BootOrder."
+        return 0
+    fi
+    if efibootmgr --quiet --bootorder "$order,$num"; then
+        msg "Added Boot$num $EAC_LABEL to the end of BootOrder"
+    else
+        msg "Warning: Boot$num $EAC_LABEL could not be added to BootOrder. On some boards, for example"
+        msg "from ASUS, BootNext only works for entries in BootOrder."
+    fi
 }
 
 # "eac-setup boot": reboot into the EAC entry once
@@ -75,6 +118,7 @@ boot_eac() {
         if [ -z "$num" ]; then
             die "The '$EAC_LABEL' firmware boot entry is missing, run eac-setup to create it again."
         fi
+        enable_eac_entry "$num"
         efibootmgr --quiet --bootnext "$num"
         # A reboot that is blocked, for example by an inhibitor, must not leave
         # the EAC entry selected, or the next normal reboot would start EAC
@@ -508,7 +552,7 @@ protect_cachyos_files() {
 }
 
 install_systemd_boot() {
-    local dev disk part target="$ESP/EFI/cachyos-eac/systemd-bootx64.efi"
+    local num dev disk part target="$ESP/EFI/cachyos-eac/systemd-bootx64.efi"
 
     step "Installing the CachyOS-signed systemd-boot"
 
@@ -525,14 +569,19 @@ install_systemd_boot() {
     if ! cmp -s "$SDBOOT_SIGNED" "$target"; then
         install -Dm644 "$SDBOOT_SIGNED" "$target"
     fi
-    if [ -z "$(eac_bootnum)" ]; then
+    num=$(eac_bootnum)
+    if [ -z "$num" ]; then
         dev=$(findmnt -no SOURCE "$ESP")
         disk="/dev/$(lsblk -no PKNAME "$dev")"
         part=$(cat "/sys/class/block/$(basename "$dev")/partition")
         efibootmgr --quiet --create-only --disk "$disk" --part "$part" \
             --label "$EAC_LABEL" --loader '\EFI\cachyos-eac\systemd-bootx64.efi'
+        num=$(eac_bootnum)
+        # eac_bootnum looks for the partition by its GPT PARTUUID
+        [ -n "$num" ] || die "The '$EAC_LABEL' firmware boot entry was not found after creating it. Is the EFI system partition on a GPT disk?"
     fi
-    msg "Firmware boot entry: Boot$(eac_bootnum) $EAC_LABEL"
+    enable_eac_entry "$num"
+    msg "Firmware boot entry: Boot$num $EAC_LABEL"
 }
 
 # GRUB keeps the kernels on the root filesystem, which systemd-boot cannot
