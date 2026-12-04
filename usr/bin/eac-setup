@@ -192,8 +192,10 @@ check_requirements() {
         die "No TPM 2.0 found, enable it in the firmware settings (AMD fTPM, Intel PTT)."
     fi
     # The normal kernel leaves the Intel IOMMU off, so look for the firmware's
-    # ACPI table (DMAR on Intel, IVRS on AMD)
-    if [ ! -e /sys/firmware/acpi/tables/DMAR ] && [ ! -e /sys/firmware/acpi/tables/IVRS ]; then
+    # ACPI table (DMAR on Intel, IVRS on AMD). With more than one table of a
+    # kind, the kernel numbers them (DMAR1, DMAR2) and there is no plain DMAR.
+    if ! compgen -G '/sys/firmware/acpi/tables/DMAR*' >/dev/null \
+       && ! compgen -G '/sys/firmware/acpi/tables/IVRS*' >/dev/null; then
         die "The IOMMU is disabled, enable it in the firmware settings (AMD-Vi / IOMMU, VT-d)."
     fi
     if grep -q '\.snapshots' /proc/cmdline; then

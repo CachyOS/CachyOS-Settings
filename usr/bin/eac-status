@@ -79,8 +79,12 @@ check_tpm() {
     # The kernel only lists the PCR banks that are active
     if [ -d /sys/class/tpm/tpm0/pcr-sha256 ]; then
         ok "SHA-256 PCR bank is active"
+    elif [ -d /sys/class/tpm/tpm0/pcr-sha1 ]; then
+        warn "Only the SHA-1 PCR bank is active"
+        hint "Older versions of Easy Anti-Cheat require SHA-256. Enable the SHA-256 bank in the"
+        hint "firmware settings if they offer it."
     else
-        fail "SHA-256 PCR bank is not active, enable it in the firmware settings"
+        fail "No PCR bank is active, enable SHA-256 in the firmware settings"
     fi
 }
 
