@@ -5,13 +5,38 @@ if command -v powerprofilesctl &>/dev/null; then
 elif command -v tlpctl &>/dev/null; then
     PROFILE_CMD="tlpctl"
 else
-    echo "Error: Neither powerprofilesctl nor tlpctl found" >&2
-    exit 1
+    echo "Error: Neither powerprofilesctl nor tlpctl found, running without profile change" >&2
+    exec "$@"
 fi
 
 # Don't fail if the CPU driver doesn't support performance power profile
 if ! "$PROFILE_CMD" list | grep -q 'performance:'; then
     exec "$@"
+fi
+
+previous_profile="$("$PROFILE_CMD" get 2>/dev/null)"
+
+# launch releases its hold to the PPD default, not to the profile that was active before
+if [[ -n "$previous_profile" && "$previous_profile" =~ ^[[:alnum:]_-]+$ ]]; then
+    restore_profile() {
+        [[ -z "$previous_profile" ]] && return 0
+        if ! "$PROFILE_CMD" set "$previous_profile" &>/dev/null; then
+            echo "Warning: Could not restore power profile $previous_profile" >&2
+        fi
+        previous_profile=
+    }
+    trap restore_profile EXIT
+
+    if [ -n "$GAME_PERFORMANCE_SCREENSAVER_ON" ] || ! command -v systemd-inhibit &>/dev/null; then
+        "$PROFILE_CMD" launch -p performance \
+            -r "Launched with CachyOS game-performance utility" -- "$@"
+    else
+        systemd-inhibit --why "CachyOS game-performance is running" "$PROFILE_CMD" launch \
+            -p performance -r "Launched with CachyOS game-performance utility" -- "$@"
+    fi
+    status=$?
+    restore_profile
+    exit "$status"
 fi
 
 # Set performance governors, as long the game is launched
