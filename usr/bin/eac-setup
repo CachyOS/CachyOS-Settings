@@ -272,18 +272,95 @@ find_boot_manager() {
     fi
 }
 
+# Package name of the prebuilt NVIDIA module for a kernel
+nvidia_module_name() {
+    case "$1:$2" in
+        linux:nvidia-open) echo nvidia-open ;;
+        linux-lts:nvidia-open) echo nvidia-open-lts ;;
+        *) echo "$1-$2" ;;
+    esac
+}
+
+# Exact nvidia*-utils=<ver> dependency of a package in the sync database, or
+# fails if the package is not in the repositories
+nvidia_utils_dep() {
+    local info
+
+    info=$(COLUMNS=0 LC_ALL=C pacman -Si "$1" 2>/dev/null) || return 1
+    awk '/^$/ { exit } /^Depends On/ {
+        for (i = 4; i <= NF; i++)
+            if ($i ~ /^nvidia(-580xx)?-utils=/) { print $i; exit }
+    }' <<< "$info"
+}
+
 install_packages() {
-    local installed
+    local installed nvidia='' dkms_pkg='' eac_mod eac_dep file kernel mod mod_dep warn_msg
     local -a pkgs=(linux-cachyos-eac systemd-boot-cachyos-signed)
-    local -a args=(--needed)
+    local -a args=(--needed) nvidia_pkgs=() missing=() mismatched=() without_driver=()
 
     step "Installing the EAC kernel and the CachyOS-signed systemd-boot"
 
     installed=$(pacman -Qq)
     if grep -q 'nvidia-580xx' <<< "$installed"; then
-        pkgs+=(linux-cachyos-eac-nvidia-580xx)
+        nvidia=nvidia-580xx
     elif grep -q 'nvidia-open' <<< "$installed"; then
-        pkgs+=(linux-cachyos-eac-nvidia-open)
+        nvidia=nvidia-open
+    fi
+    if [ -n "$nvidia" ]; then
+        eac_mod="linux-cachyos-eac-$nvidia"
+        pkgs+=("$eac_mod")
+        # The prebuilt EAC NVIDIA module provides NVIDIA-MODULE, which conflicts
+        # with nvidia-*-dkms. Install the prebuilt modules for the other kernels
+        # in the same transaction so removing DKMS does not leave them without a
+        # driver.
+        dkms_pkg=$(grep -m1 -Ex 'nvidia(-.*)?-dkms' <<< "$installed" || true)
+        if [ -n "$dkms_pkg" ]; then
+            eac_dep=$(nvidia_utils_dep "$eac_mod" || true)
+            while IFS= read -r kernel; do
+                [ -n "$kernel" ] || continue
+                [ "$kernel" = linux-cachyos-eac ] && continue
+                grep -qxF "$kernel" <<< "$installed" || continue
+                mod=$(nvidia_module_name "$kernel" "$nvidia")
+                if ! mod_dep=$(nvidia_utils_dep "$mod"); then
+                    missing+=("$kernel")
+                    without_driver+=("$kernel")
+                elif [ -n "$eac_dep" ] && [ -n "$mod_dep" ] && [ "$mod_dep" != "$eac_dep" ]; then
+                    mismatched+=("Warning: $mod (for $kernel) requires $mod_dep, while $eac_mod requires $eac_dep.")
+                    without_driver+=("$kernel")
+                else
+                    nvidia_pkgs+=("$mod")
+                fi
+            done < <(
+                for file in /usr/lib/modules/*/pkgbase; do
+                    [ -f "$file" ] || continue
+                    awk 1 "$file"
+                done | sort -u
+            )
+            msg "$dkms_pkg conflicts with $eac_mod and will be removed."
+            if [ "${#nvidia_pkgs[@]}" -gt 0 ]; then
+                msg "Installing prebuilt NVIDIA modules for your other kernels: ${nvidia_pkgs[*]}"
+                pkgs+=("${nvidia_pkgs[@]}")
+            fi
+            if [ "${#missing[@]}" -eq 1 ]; then
+                msg "Warning: No prebuilt NVIDIA module is available for ${missing[0]}."
+            elif [ "${#missing[@]}" -gt 1 ]; then
+                msg "Warning: No prebuilt NVIDIA module is available for: ${missing[*]}"
+            fi
+            for warn_msg in "${mismatched[@]}"; do
+                msg "$warn_msg"
+            done
+            if [ "${#without_driver[@]}" -eq 1 ]; then
+                msg "Removing $dkms_pkg will leave ${without_driver[0]} without an NVIDIA driver."
+            elif [ "${#without_driver[@]}" -gt 1 ]; then
+                msg "Removing $dkms_pkg will leave them without an NVIDIA driver: ${without_driver[*]}"
+            fi
+            if [ "${#without_driver[@]}" -gt 0 ]; then
+                if [ "$yes" -eq 1 ]; then
+                    die "Run eac-setup without -y to confirm removing $dkms_pkg."
+                fi
+                confirm "Continue anyway?" || die "Aborted."
+            fi
+        fi
     fi
     if grep -qx 'zfs-utils' <<< "$installed"; then
         pkgs+=(linux-cachyos-eac-zfs)
@@ -305,6 +382,11 @@ install_packages() {
 
     if [ "$yes" -eq 1 ]; then
         args+=(--noconfirm)
+        if [ -n "$dkms_pkg" ]; then
+            # ALPM_QUESTION_CONFLICT_PKG (4): --noconfirm defaults to No when
+            # pacman asks whether to remove the conflicting DKMS package
+            args+=(--ask=4)
+        fi
     fi
     pacman -S "${args[@]}" "${pkgs[@]}"
 }
