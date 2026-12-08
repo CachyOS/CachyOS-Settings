@@ -32,6 +32,7 @@ Systemd unit and configuration files for streamlined boot, resource management, 
 * **Journal Log Limits**: Sets `journald` size limit to 50MB.
 * **Service Timeouts**: Defines `DefaultTimeoutStopSec` (10s) for system and user services.
 * **File Descriptor Limits**: Increases `DefaultLimitNOFILE` for both system (2048:2097152) and user (1024:1048576) services.
+* **Mount Event Rate Limit**: Raises PID 1's mount event rate limit burst from 5 to 50 per second, so `/boot`, `/home` and other fstab mounts are not held back during boot.
 * **Time Synchronization**: Configures `systemd-timesyncd` with Cloudflare and Google NTP servers.
 * **ZRAM Generator**: Configures ZRAM with `zstd` compression, `ram` size, and `swap-priority=100`.
 * **PCI Latency Service**: Provides a oneshot unit to run the `pci-latency` script at boot (enable manually with `systemctl enable --now pci-latency.service`).
