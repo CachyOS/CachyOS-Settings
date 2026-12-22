@@ -289,11 +289,12 @@ check_kernel() {
 }
 
 # The kernel lets AMD GPUs with PASID support bypass the IOMMU (identity domain)
-# even with iommu.passthrough=0, so they only get a warning. Any other device
-# that bypasses it fails the check.
+# even with iommu.passthrough=0, and AMD PCIe dummy functions (vendor 0x1022,
+# class 0x1300) can also stay in an identity domain. Those only get a warning;
+# any other device that bypasses the IOMMU fails the check.
 check_iommu() {
-    local group dev gpu devs
-    local -a gpus=() others=()
+    local group dev vendor class gpu dummy devs
+    local -a gpus=() dummies=() others=()
 
     if ! ls /sys/kernel/iommu_groups/*/type >/dev/null 2>&1; then
         fail "IOMMU is disabled"
@@ -306,16 +307,23 @@ check_iommu() {
     for group in /sys/kernel/iommu_groups/*; do
         [ "$(cat "$group/type")" = identity ] || continue
 
-        gpu='' devs=''
+        gpu='' dummy=1 devs=''
         for dev in "$group"/devices/*; do
-            if [ "$(cat "$dev/vendor" 2>/dev/null)" = 0x1002 ] \
-               && [[ "$(cat "$dev/class" 2>/dev/null)" == 0x03* ]]; then
+            [ -e "$dev" ] || continue
+            vendor=$(cat "$dev/vendor" 2>/dev/null)
+            class=$(cat "$dev/class" 2>/dev/null)
+            if [ "$vendor" = 0x1002 ] && [[ "$class" == 0x03* ]]; then
                 gpu=${dev##*/}
+            fi
+            if [ "$vendor" != 0x1022 ] || [[ "$class" != 0x1300* ]]; then
+                dummy=0
             fi
             devs+=" ${dev##*/}"
         done
         if [ -n "$gpu" ]; then
             gpus+=("$gpu")
+        elif [ "$dummy" -eq 1 ] && [ -n "$devs" ]; then
+            dummies+=("${devs# }")
         else
             others+=("${devs# }")
         fi
@@ -329,6 +337,9 @@ check_iommu() {
     fi
     for gpu in "${gpus[@]}"; do
         warn "IOMMU is bypassed by the AMD GPU $gpu (kernel default for AMD GPUs)"
+    done
+    for devs in "${dummies[@]}"; do
+        warn "IOMMU is bypassed by AMD PCIe dummy function $devs"
     done
 }
 
