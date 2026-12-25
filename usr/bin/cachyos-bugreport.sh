@@ -51,15 +51,9 @@ EOF
 }
 
 get_installed_packages() {
-    if [ -e /var/lib/pacman/sync/cachyos-v4.db ]; then
-        pacman -Ss | grep --color=never "^cachyos-v4/.*\[installed\]" || true
-    elif [ -e /var/lib/pacman/sync/cachyos-v3.db ]; then
-        pacman -Ss | grep --color=never "^cachyos-v3/.*\[installed\]" || true
-    elif [ -e /var/lib/pacman/sync/cachyos-znver4.db ]; then
-        pacman -Ss | grep --color=never "^cachyos-znver4/.*\[installed\]" || true
-    else
-        echo "znver4, v4 or v3 repositories are not used"
-    fi
+    # The [installed] mark of pacman is translated. It has the version in it if that is not the newest.
+    LC_ALL=C pacman -Ss | grep --color=never "^cachyos.*/.*\[installed" \
+        || echo "No packages of the CachyOS repositories are installed"
 }
 
 bugreport() {
