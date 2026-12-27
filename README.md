@@ -42,7 +42,7 @@ Systemd unit and configuration files for streamlined boot, resource management, 
 ### 🧹 Tmpfiles: Temporary File & THP Management
 Configurations for temporary file cleanup and Transparent Huge Page (THP) behavior.
 * **Coredump Retention**: Clears coredumps older than 3 days.
-* **THP Defragmentation**: Sets `transparent_hugepage/defrag` to `defer+madvise` for tcmalloc-using applications.
+* **THP Defragmentation**: Sets `transparent_hugepage/defrag` to `madvise`, so only applications requesting huge pages trigger reclaim and compaction for them.
 * **THP Shrinker**: Configures `khugepaged/max_ptes_none` for Kernel 6.12+ to optimize THP memory usage.
 
 ### 🌐 Network & Modules
