@@ -128,24 +128,21 @@ redact() {
         sed_args+=(-e "s|\b${escaped_user}\b|<username-redacted>|g")
     fi
 
-    # Redact SSIDs
-    local ssid_list
-
-    if command -v nmcli &>/dev/null; then
-        ssid_list="$(nmcli -t -f name,type c | sed -nE 's/(.*)\:.*wireless/\1/p')"
-
-        if [ -n "$ssid_list" ]; then
-            while IFS= read -r ssid; do
-                sed_args+=(-e "s|\b$(sed_escape "$ssid")\b|<ssid-redacted>|g")
-            done <<< "${ssid_list}"
-        fi
-    fi
+    # Redact SSIDs, also from the saved connections because nmcli needs a running NetworkManager
+    local ssid
+    while IFS= read -r ssid; do
+        # \b never matches next to a symbol
+        ssid="$(sed_escape "$ssid" | sed -E 's/^\w/\\b&/; s/\w$/&\\b/')"
+        sed_args+=(-e "s|$ssid|<ssid-redacted>|g")
+    done < <(nmcli -t -f name,type c 2>/dev/null | sed -nE 's/(.*)\:.*wireless/\1/p' || true
+        grep -ls '^\[wifi\]' /{etc,run}/NetworkManager/system-connections/* | xargs -rd '\n' sed -nE 's/^(id|ssid)=(.+)/\2/p')
 
     # Redact IPv4 addresses (inxi -z handles its own output; this covers dmesg/journal)
     sed_args+=(-e 's/\b\([0-9]\{1,3\}\.\)\{3\}[0-9]\{1,3\}\b/<ipv4-redacted>/g')
 
-    # Redact IPv6 addresses (standard unshortened format only)
+    # Redact IPv6 addresses, the shortened ones only if they are global, private or link-local
     sed_args+=(-e 's/\b\([0-9a-fA-F]\{1,4\}\:\)\{7\}[0-9a-fA-F]\{1,4\}\b/<ipv6-redacted>/g')
+    sed_args+=(-e 's/\b[23f][0-9a-f]\{3\}\(:[0-9a-f]\{1,4\}\)*::[0-9a-f:]*/<ipv6-redacted>/gI')
 
     # Redact MAC addresses (fallback for anything inxi -z may have missed)
     sed_args+=(-e 's/\b\([0-9a-fA-F]\{2\}:\)\{5\}[0-9a-fA-F]\{2\}\b/<mac-address-redacted>/g')
