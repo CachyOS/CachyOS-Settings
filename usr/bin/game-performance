@@ -19,6 +19,8 @@ if [ -n "$GAME_PERFORMANCE_SCREENSAVER_ON" ]; then
     exec "$PROFILE_CMD" launch -p performance \
         -r "Launched with CachyOS game-performance utility" -- "$@"
 else
-    exec systemd-inhibit --why "CachyOS game-performance is running" "$PROFILE_CMD" launch \
+    # Only keep the screen on. Without --what, shutdown and sleep are blocked too
+    exec systemd-inhibit --what=idle --who="game-performance" \
+        --why "CachyOS game-performance is running" "$PROFILE_CMD" launch \
         -p performance -r "Launched with CachyOS game-performance utility" -- "$@"
 fi
