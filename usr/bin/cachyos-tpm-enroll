@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+
+# cachyos-tpm-enroll lets the TPM unlock the LUKS2 encrypted disks at boot with
+# a PIN. The passphrase keeps working.
+#
+# The key is not bound to any PCR, as the PIN is what protects it. The initramfs
+# is not covered by PCR 7, and its value differs between the normal boot entry
+# (verified by the user's own key) and the Easy Anti-Cheat one (verified by the
+# CachyOS EAC CA). Without the binding, one enrollment works in both and is not
+# affected by changes to the Secure Boot keys.
+#
+# Only systemd-boot is supported for enrolling. The other commands work with
+# every boot manager, so that the TPM can still be removed after switching.
+#
+# Usage: cachyos-tpm-enroll               unlock the disks with the TPM and a PIN
+#        cachyos-tpm-enroll remove        remove the TPM from the disks again
+#        cachyos-tpm-enroll recovery-key  add a recovery key to the disks
+#        cachyos-tpm-enroll status        show how the disks can be unlocked
+
+set -euo pipefail
+
+EFIVARS=/sys/firmware/efi/efivars
+LOADER_GUID=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+EFI_GLOBAL=8be4df61-93ca-11d2-aa0d-00e098032b8c
+PIN_MIN=6
+
+devices=()
+
+msg() {
+    echo "==> $*"
+}
+
+die() {
+    echo "Error: $*" >&2
+    exit 1
+}
+
+# Text of an EFI variable, without the 4 byte attributes
+efi_string() {
+    { tail -c +5 "$EFIVARS/$1" | tr -d '\0'; } 2>/dev/null || true
+}
+
+# With Limine, rEFInd and GRUB, the Easy Anti-Cheat entry is started by a
+# separate systemd-boot in EFI/cachyos-eac, which does not count. The first
+# entry in BootOrder tells if another boot manager is the default.
+check_boot_manager() {
+    local loader image first
+
+    loader=$(efi_string "LoaderInfo-$LOADER_GUID")
+    image=$(efi_string "LoaderImageIdentifier-$LOADER_GUID")
+    first=$(od -An -tx2 -j4 -N2 "$EFIVARS/BootOrder-$EFI_GLOBAL" 2>/dev/null | tr -d ' ' || true)
+    first=$(efi_string "Boot${first^^}-$EFI_GLOBAL" | tr -cd '[:print:]')
+
+    if [[ "$loader" != systemd-boot* || "${image,,}" == *cachyos-eac* \
+        || "${first,,}" =~ limine|refind|grub ]]; then
+        die "Only systemd-boot is supported for now."
+    fi
+}
+
+# The disks that the initramfs unlocks: root, and swap if it is encrypted.
+# Only sd-encrypt reads these options. The encrypt hook uses cryptdevice= and
+# cannot use the TPM.
+find_devices() {
+    local uuid dev
+
+    while read -r uuid; do
+        dev=/dev/disk/by-uuid/$uuid
+        [ -b "$dev" ] || die "The encrypted disk $uuid was not found."
+        cryptsetup isLuks --type luks2 "$dev" \
+            || die "$(realpath "$dev") uses LUKS1, the TPM requires LUKS2."
+        devices+=("$dev")
+    done < <(grep -oP '(^|\s)rd\.luks\.(uuid|name)=(luks-)?\K[0-9a-fA-F-]{36}' /proc/cmdline | sort -u)
+
+    if [ "${#devices[@]}" -eq 0 ]; then
+        die "No encrypted disk found that is unlocked by the sd-encrypt hook."
+    fi
+}
+
+# Types of the enrolled key slots: password, recovery, tpm2, ...
+slot_types() {
+    systemd-cryptenroll "$1" | awk 'NR > 1 { print $2 }'
+}
+
+check_tpm() {
+    # The TPM is not used as long as there is a key file
+    if grep -qE '(^|\s)rd\.luks\.key=' /proc/cmdline; then
+        die "The disk is unlocked with a key file (rd.luks.key=), the TPM would not be used."
+    fi
+    if ! systemd-analyze has-tpm2 --quiet; then
+        die "No usable TPM 2.0 found, enable it in the firmware settings (AMD fTPM, Intel PTT)."
+    fi
+}
+
+# systemd-cryptenroll accepts a PIN of any length, so ask for it here
+read_pin() {
+    local repeat
+
+    while true; do
+        IFS= read -r -s -p "New PIN (at least $PIN_MIN characters): " pin || die "No PIN entered."
+        echo
+        if [ "${#pin}" -lt "$PIN_MIN" ]; then
+            echo "The PIN is too short."
+            continue
+        fi
+        IFS= read -r -s -p "Repeat the PIN: " repeat || die "No PIN entered."
+        echo
+        if [ "$pin" = "$repeat" ]; then
+            return
+        fi
+        echo "The PINs do not match."
+    done
+}
+
+enroll() {
+    local dev memory pin
+
+    memory=$(awk '/^MemTotal:/ { kib = int($2 / 2); print (kib > 1048576 ? 1048576 : kib) "K" }' /proc/meminfo)
+
+    check_tpm
+    echo "The disk is unlocked with a PIN at boot. The TPM limits how often it can be guessed."
+    echo "Keep your passphrase: you need it if you forget the PIN, or if the TPM is reset,"
+    echo "for example by a firmware update. Press Ctrl+C at the PIN prompt to enter it instead."
+    echo
+    read_pin
+    for dev in "${devices[@]}"; do
+        msg "Enrolling the TPM for $(realpath "$dev")"
+        # Replaces an earlier TPM enrollment, but only once the new one succeeded.
+        # By default, checking the PIN takes up to half of the RAM, which the
+        # initramfs then needs at every boot. 1 GiB is the limit cryptsetup uses
+        # for passphrases.
+        NEWPIN=$pin systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs= \
+            --tpm2-with-pin=yes --tpm2-argon2id-memory="$memory" "$dev"
+    done
+    msg "Done. Enter the PIN at the next boot, or press Ctrl+C there to use the passphrase."
+}
+
+remove() {
+    local dev types
+
+    # Check all disks first, so that none is changed if one can't be
+    for dev in "${devices[@]}"; do
+        types=$(slot_types "$dev")
+        grep -qxE 'password|recovery' <<< "$types" \
+            || die "$(realpath "$dev") has no passphrase or recovery key, it could not be unlocked anymore."
+    done
+    for dev in "${devices[@]}"; do
+        msg "Removing the TPM from $(realpath "$dev")"
+        systemd-cryptenroll --wipe-slot=tpm2 "$dev"
+    done
+}
+
+recovery_key() {
+    local dev
+
+    for dev in "${devices[@]}"; do
+        msg "Adding a recovery key to $(realpath "$dev")"
+        systemd-cryptenroll --recovery-key "$dev"
+    done
+}
+
+status() {
+    local dev
+
+    for dev in "${devices[@]}"; do
+        msg "$(realpath "$dev")"
+        systemd-cryptenroll "$dev"
+    done
+}
+
+case "${1:-}" in
+    "") action=enroll ;;
+    remove | status) action=$1 ;;
+    recovery-key) action=recovery_key ;;
+    *)
+        sed -n 's/^# \(Usage:\|      \)/\1/p' "$0"
+        exit 1
+        ;;
+esac
+
+if [ "$(id -u)" -ne 0 ]; then
+    die "This script must be run with root privileges."
+fi
+
+if [ "$action" = enroll ]; then
+    check_boot_manager
+fi
+find_devices
+"$action"

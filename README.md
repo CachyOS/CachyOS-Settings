@@ -68,6 +68,7 @@ Bash and Lua scripts for system diagnostics, optimization, and administration.
 * **`kerver`**: Displays kernel version, x86_64 support, CPU config, and disk scheduler information.
 * **`paste-cachyos`**: Uploads file content or stdin to `https://paste.cachyos.org`.
 * **`pci-latency`**: Adjusts PCI latency timers for audio and other devices (sets sound cards to 80 cycles). (Requires root)
+* **`cachyos-tpm-enroll`**: Lets the TPM unlock LUKS2 encrypted disks at boot with a PIN, the passphrase keeps working. `remove` undoes it, `recovery-key` adds a recovery key and `status` shows the enrolled keys. (Requires root, systemd-boot, a TPM 2.0 and the `sd-encrypt` hook)
 * **`sbctl-batch-sign`**: Helps batch sign files for Secure Boot, excluding common Microsoft/Windows EFI, .mui, .dll, and grub files. (Requires root, incompatible with Limine)
 * **`topmem`**: A Lua script to display top processes by memory consumption (RSS, Swap, KSM profit), with sorting options. (Requires `lua-luv`)
 * **`zink-run`**: Wrapper to run OpenGL applications using the Zink Gallium driver.
